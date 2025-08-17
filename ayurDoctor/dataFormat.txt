@@ -1,0 +1,592 @@
+// prisma/schema.prisma
+// This is a unified and organized schema for a comprehensive AyurDoctor marketplace.
+// It combines the detailed marketplace structure with concepts from the simpler SQL-based schema.
+// Version: 2.0 (with refinements)
+
+// -----------------------------------------------------------------------------
+// 1. GENERATOR & DATASOURCE
+// -----------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// 2. ENUMS (Centralized & Standardized)
+// -----------------------------------------------------------------------------
+
+enum Role {
+  PATIENT
+  DOCTOR
+  ADMIN
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  UNDISCLOSED
+}
+
+enum KycStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  NEEDS_RESUBMISSION // Added for requesting more info
+}
+
+enum SessionType {
+  ONLINE
+  IN_PERSON
+}
+
+enum SlotStatus {
+  OPEN
+  HELD // Soft-locked during checkout
+  BOOKED
+  BLOCKED // Manually blocked by doctor/admin
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  // IN_PROGRESS was removed as AppointmentStatus is more specific
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  INITIATED
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  PUSH
+  INAPP
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum WalletTransactionType {
+  DEPOSIT
+  WITHDRAWAL
+  ORDER_PAYMENT
+  REFUND
+  PAYOUT
+}
+
+
+// -----------------------------------------------------------------------------
+// 3. CORE USER & PROFILE MODELS
+// -----------------------------------------------------------------------------
+
+model User {
+  id              String   @id @default(cuid())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  name            String
+  email           String   @unique
+  emailVerified   Boolean  @default(false)
+  phone           String?  @unique
+  phoneVerified   Boolean  @default(false)
+  passwordHash    String
+  role            Role     @default(PATIENT)
+  gender          Gender?
+  dob             DateTime?
+  timezone        String?  @default("Asia/Kolkata")
+  avatarUrl       String?
+  isActive        Boolean  @default(true)
+  sessions                 Session[]
+  notifications            Notification[]
+  wallet                   Wallet?
+  couponRedemptions        CouponRedemption[]
+  conversationParticipants ConversationParticipant[]
+  sentMessages             Message[]
+  appointmentsAsPatient    Appointment[]      @relation("PatientAppointments")
+  reviewsGiven             Review[]           @relation("PatientReviews")
+  disputesInitiated        Dispute[]          @relation("PatientDisputes")
+  disputesResolved         Dispute[]          @relation("AdminDisputes")
+  auditLogs                AuditLog[]         @relation("UserAuditLogs")
+  doctorProfile            DoctorProfile?
+  analytics                UserAnalytics?
+}
+
+model DoctorProfile {
+  id                 String    @id @default(cuid())
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId             String    @unique
+  bio                String?   @db.Text
+  yearsExperience    Int?
+  languages          String[]
+  ratingAvg          Float     @default(0)
+  ratingCount        Int       @default(0)
+  licenseNumber      String?
+  licenseAuthority   String?
+  kycStatus          KycStatus @default(PENDING)
+  kycRejectionReason String?   @db.Text // Added to provide feedback on KYC status
+  minNoticeMinutes   Int       @default(60)
+  cancellationPolicy String?   @db.Text
+  hourlyRate         Int?
+  clinics              Clinic[]
+  specialties          DoctorSpecialty[]
+  services             Service[]
+  availabilityPatterns AvailabilityPattern[]
+  timeSlots            TimeSlot[]
+  appointmentsAsDoctor Appointment[]      @relation("DoctorAppointments")
+  orders               Order[]
+  payouts              Payout[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  token     String   @unique
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  userAgent String?
+  ip        String?
+}
+
+
+// -----------------------------------------------------------------------------
+// 4. DOCTOR, SERVICE & SPECIALTY MODELS
+// -----------------------------------------------------------------------------
+
+model Clinic {
+  id          String      @id @default(cuid())
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  doctorId    String
+  name        String
+  phone       String?
+  sessionType SessionType @default(IN_PERSON)
+  address     Address?
+  geoLat      Float?
+  geoLng      Float?
+  isPrimary   Boolean     @default(false)
+}
+
+model Address {
+  id       String  @id @default(cuid())
+  clinic   Clinic  @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  clinicId String  @unique
+  line1    String
+  line2    String?
+  city     String
+  state    String
+  pincode  String
+  country  String  @default("IN")
+}
+
+model Specialty {
+  id      Int               @id @default(autoincrement())
+  name    String            @unique
+  slug    String            @unique
+  doctors DoctorSpecialty[]
+}
+
+model DoctorSpecialty {
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  doctorId    String
+  specialty   Specialty     @relation(fields: [specialtyId], references: [id])
+  specialtyId Int
+
+  @@id([doctorId, specialtyId])
+}
+
+model Service {
+  id          String   @id @default(cuid())
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  doctorId    String
+  title       String
+  description String?  @db.Text
+  category    String?
+  isActive    Boolean  @default(true)
+
+  // Relationships
+  packages ServicePackage[]
+  addons   ServiceAddon[]
+  orders   Order[]
+}
+
+model ServicePackage {
+  id          String   @id @default(cuid())
+  service     Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  serviceId   String
+  tier        String
+  priceINR    Int
+  durationMin Int
+  features    String[]
+  orders      Order[]
+}
+
+model ServiceAddon {
+  id          String      @id @default(cuid())
+  service     Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  serviceId   String
+  name        String
+  priceINR    Int
+  description String?
+  orderItems  OrderItem[]
+}
+
+
+// -----------------------------------------------------------------------------
+// 5. SCHEDULING & APPOINTMENT MODELS
+// -----------------------------------------------------------------------------
+
+model AvailabilityPattern {
+  id          String      @id @default(cuid())
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  doctorId    String
+  dayOfWeek   Int         // 0=Sun, 1=Mon, ..., 6=Sat
+  startTime   String      // "09:00"
+  endTime     String      // "17:00"
+  slotMinutes Int         @default(20)
+  sessionType SessionType @default(ONLINE)
+  clinicId    String?
+  isActive    Boolean     @default(true)
+
+  @@index([doctorId])
+}
+
+model TimeSlot {
+  id          String        @id @default(cuid())
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  doctorId    String
+  date        DateTime      @db.Date
+  start       DateTime
+  end         DateTime
+  sessionType SessionType   @default(ONLINE)
+  clinicId    String?
+  status      SlotStatus    @default(OPEN)
+  heldUntil   DateTime?
+  appointment Appointment?
+
+  @@unique([doctorId, start])
+  @@index([doctorId, date])
+}
+
+model Appointment {
+  id              String            @id @default(cuid())
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  status          AppointmentStatus @default(PENDING)
+  patient         User              @relation("PatientAppointments", fields: [patientId], references: [id])
+  patientId       String
+  doctor          DoctorProfile     @relation("DoctorAppointments", fields: [doctorId], references: [id])
+  doctorId        String
+  slot            TimeSlot          @relation(fields: [slotId], references: [id])
+  slotId          String            @unique
+  notes           String?           @db.Text
+  sessionType     SessionType
+  meetLink        String?
+  priceINR        Int
+  order        Order?
+  prescription Prescription?
+  records      MedicalRecordFile[]
+  review       Review?
+  rescheduledFromId String?      @unique
+  rescheduledToId   String?      @unique
+  rescheduledFrom   Appointment? @relation("RescheduleHistory", fields: [rescheduledFromId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rescheduledTo     Appointment? @relation("RescheduleHistory", fields: [rescheduledToId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+
+// -----------------------------------------------------------------------------
+// 6. ORDERING, PAYMENT & FINANCIAL MODELS
+// -----------------------------------------------------------------------------
+
+model Order {
+  id                 String            @id @default(cuid())
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  status             OrderStatus       @default(PENDING)
+  subtotalINR        Int
+  discountINR        Int               @default(0)
+  totalINR           Int
+  couponCode         String?
+
+  // Relationships
+  patient            User              @relation(fields: [patientId], references: [id])
+  patientId          String
+  doctor             DoctorProfile     @relation(fields: [doctorId], references: [id])
+  doctorId           String
+  service            Service           @relation(fields: [serviceId], references: [id])
+  serviceId          String
+  package            ServicePackage    @relation(fields: [packageId], references: [id])
+  packageId          String
+  appointment        Appointment?      @relation(fields: [appointmentId], references: [id])
+  appointmentId      String?           @unique
+  items              OrderItem[]
+  payments           Payment[]
+  dispute            Dispute?
+  couponRedemption   CouponRedemption?
+}
+
+model OrderItem {
+  id      String       @id @default(cuid())
+  order   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId String
+  addon   ServiceAddon @relation(fields: [addonId], references: [id])
+  addonId String
+  qty     Int          @default(1)
+  lineINR Int
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  order       Order         @relation(fields: [orderId], references: [id])
+  orderId     String
+  provider    String
+  providerRef String?       @unique
+  amountINR   Int
+  status      PaymentStatus @default(INITIATED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  refunds     Refund[]
+}
+
+model Refund {
+  id          String   @id @default(cuid())
+  payment     Payment  @relation(fields: [paymentId], references: [id])
+  paymentId   String
+  amountINR   Int
+  reason      String?
+  providerRef String?
+  status      String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Payout {
+  id          String       @id @default(cuid())
+  doctor      DoctorProfile @relation(fields: [doctorId], references: [id])
+  doctorId    String
+  amountINR   Int
+  status      PayoutStatus @default(PENDING)
+  processedAt DateTime?
+  providerRef String?
+  createdAt   DateTime     @default(now())
+}
+
+model Wallet {
+  id           String              @id @default(cuid())
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String              @unique
+  balanceINR   Int                 @default(0)
+  updatedAt    DateTime            @updatedAt
+  transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+  id        String                @id @default(cuid())
+  wallet    Wallet                @relation(fields: [walletId], references: [id])
+  walletId  String
+  amountINR Int
+  type      WalletTransactionType
+  reason    String?
+  createdAt DateTime              @default(now())
+
+  @@index([walletId])
+}
+
+
+// -----------------------------------------------------------------------------
+// 7. FEEDBACK, DISPUTE & COMMUNICATION MODELS
+// -----------------------------------------------------------------------------
+
+model Review {
+  id            String      @id @default(cuid())
+  rating        Int
+  comment       String?     @db.Text
+  createdAt     DateTime    @default(now())
+  patient       User        @relation("PatientReviews", fields: [patientId], references: [id])
+  patientId     String
+  appointment   Appointment @relation(fields: [appointmentId], references: [id])
+  appointmentId String      @unique
+}
+
+model Dispute {
+  id                String        @id @default(cuid())
+  order             Order         @relation(fields: [orderId], references: [id])
+  orderId           String        @unique
+  reason            String
+  status            DisputeStatus @default(OPEN)
+  openedBy          User          @relation("PatientDisputes", fields: [openedById], references: [id])
+  openedById        String
+  resolvedBy        User?         @relation("AdminDisputes", fields: [resolvedById], references: [id])
+  resolvedById      String?
+  resolutionDetails String?       @db.Text
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+}
+
+model Conversation {
+  id           String                    @id @default(cuid())
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversationId String
+  joinedAt       DateTime     @default(now())
+
+  @@id([userId, conversationId])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  content        String       @db.Text
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversationId String
+  sender         User         @relation(fields: [senderId], references: [id])
+  senderId       String
+}
+
+model Notification {
+  id        String              @id @default(cuid())
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  channel   NotificationChannel
+  type      String
+  content   String
+  isRead    Boolean             @default(false)
+  createdAt DateTime            @default(now())
+}
+
+
+// -----------------------------------------------------------------------------
+// 8. MEDICAL, UTILITY & ADMIN MODELS
+// -----------------------------------------------------------------------------
+
+// >> REFINED: Prescription model for structured data
+model Prescription {
+  id            String             @id @default(cuid())
+  appointment   Appointment        @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  appointmentId String             @unique
+  items         PrescriptionItem[] // Replaced 'medications: Json'
+  instructions  String?            @db.Text
+  followUpDate  DateTime?
+  createdAt     DateTime           @default(now())
+}
+
+// >> ADDED: Structured item for each prescription
+model PrescriptionItem {
+  id             String       @id @default(cuid())
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  prescriptionId String
+  medicationName String
+  dosage         String // e.g., "1 tablet", "5 ml"
+  frequency      String // e.g., "Twice a day after meals"
+  durationDays   Int?
+}
+
+model MedicalRecordFile {
+  id            String      @id @default(cuid())
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  appointmentId String
+  fileName      String
+  fileUrl       String
+  fileType      String
+  fileSize      Int
+  uploadedAt    DateTime    @default(now())
+}
+
+model Coupon {
+  id               String             @id @default(cuid())
+  code             String             @unique
+  discountType     DiscountType
+  discountValue    Int
+  expiryDate       DateTime?
+  maxUses          Int?
+  uses             Int                @default(0)
+  minOrderValueINR Int?
+  isActive         Boolean            @default(true)
+  createdAt        DateTime           @default(now())
+  redemptions      CouponRedemption[]
+}
+
+model CouponRedemption {
+  id         String   @id @default(cuid())
+  user       User     @relation(fields: [userId], references: [id])
+  userId     String
+  coupon     Coupon   @relation(fields: [couponId], references: [id])
+  couponId   String
+  order      Order    @relation(fields: [orderId], references: [id])
+  orderId    String   @unique
+  redeemedAt DateTime @default(now())
+}
+
+model UserAnalytics {
+  id                 String    @id @default(cuid())
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId             String    @unique
+  totalAppointments  Int       @default(0)
+  totalSpentINR      Int       @default(0)
+  lastVisit          DateTime?
+  preferredSpecialty String?
+  updatedAt          DateTime  @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actor      User     @relation("UserAuditLogs", fields: [actorId], references: [id])
+  actorId    String
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+}
+
+// >> ADDED: System settings model for admin control
+model SystemSettings {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g., "PLATFORM_COMMISSION_PERCENT", "ENABLE_WALLET_FEATURE"
+  value       String
+  description String?  @db.Text
+  updatedAt   DateTime @updatedAt
+}
